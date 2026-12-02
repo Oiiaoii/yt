@@ -1,0 +1,91 @@
+name: Build APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Check the project is uploaded correctly
+        shell: bash
+        run: |
+          for f in settings.gradle.kts build.gradle.kts app/build.gradle.kts; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f - upload the CONTENTS of the project folder to the repo root, not the folder itself."
+              exit 1
+            fi
+          done
+          echo "Project files found."
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept Android SDK licenses (SDK is preinstalled on the runner)
+        shell: bash
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          "$SDKM" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Show the errors at the top of the run page
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Build failed. First errors:"
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Execution failed|AAPT|Unresolved|Could not" -A4 build.log | head -90 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the full build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Name the APK
+        shell: bash
+        run: cp app/build/outputs/apk/debug/app-debug.apk LuminFish.apk
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminFish-apk
+          path: LuminFish.apk
+
+      - name: Publish a release you can download on your phone
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Lumin Fish build ${{ github.run_number }}
+          files: LuminFish.apk
